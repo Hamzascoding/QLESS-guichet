@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "630634459350",
+    "project_id": "qless-41f86",
+    "storage_bucket": "qless-41f86.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:630634459350:android:c075fef65da8fa1df61977",
+        "android_client_info": {
+          "package_name": "com.example.qless"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyA0e1svLHF8TFM_7ohPGjQDB2ko59PttRA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:630634459350:android:6bff7f653cba7e46f61977",
+        "android_client_info": {
+          "package_name": "com.example.qless_guichet"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyA0e1svLHF8TFM_7ohPGjQDB2ko59PttRA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
