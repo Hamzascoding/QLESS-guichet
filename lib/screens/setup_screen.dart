@@ -2,11 +2,16 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 
 import '../app_colors.dart';
+import '../auth_service.dart';
+import '../guichet_service.dart';
+import 'dashboard_screen.dart';
 import 'guichet_screen.dart';
 
-/// Choix de l'établissement, du service et du numéro de guichet.
+/// Choix du guichet, dans l'établissement de l'agent connecté uniquement.
 class SetupScreen extends StatefulWidget {
-  const SetupScreen({super.key});
+  const SetupScreen({super.key, required this.agent});
+
+  final Agent agent;
 
   @override
   State<SetupScreen> createState() => _SetupScreenState();
@@ -14,24 +19,92 @@ class SetupScreen extends StatefulWidget {
 
 class _SetupScreenState extends State<SetupScreen> {
   final _db = FirebaseFirestore.instance;
-  late final Future<QuerySnapshot<Map<String, dynamic>>> _establishments =
-      _db.collection('establishments').orderBy('nom').get();
+  final _service = GuichetService();
 
   String? _estId;
   String _estNom = '';
-  String? _serviceId;
-  String _serviceNom = '';
-  int _guichet = 1;
-  Future<QuerySnapshot<Map<String, dynamic>>>? _services;
+  String? _guichetId;
+  Stream<List<Guichet>>? _guichets;
+  Map<String, String> _serviceNames = const {};
+  bool _detecting = false;
+  bool _opening = false;
 
-  void _pickEstablishment(String id, String nom) {
+  @override
+  void initState() {
+    super.initState();
+    _loadEstablishment();
+  }
+
+  Future<void> _loadEstablishment() async {
+    final id = widget.agent.etablissementId;
+    try {
+      final doc = await _db.collection('establishments').doc(id).get();
+      if (!doc.exists) {
+        _toast('Établissement introuvable. Contactez votre responsable.');
+        return;
+      }
+      await _pickEstablishment(id, (doc.data()?['nom'] ?? '') as String);
+    } catch (_) {
+      _toast('Impossible de charger votre établissement.');
+    }
+  }
+
+  Future<void> _pickEstablishment(String id, String nom) async {
     setState(() {
       _estId = id;
       _estNom = nom;
-      _serviceId = null;
-      _services = _db.collection('establishments').doc(id).collection('services').get();
+      _guichetId = null;
+      _guichets = null;
+      _detecting = true;
     });
+    try {
+      await _service.detecterGuichets(id);
+      final names = await _service.serviceNames(id);
+      if (!mounted || _estId != id) return;
+      setState(() {
+        _serviceNames = names;
+        _guichets = _service.guichets(id);
+      });
+    } catch (_) {
+      _toast('Impossible de détecter les guichets.');
+    } finally {
+      if (mounted) setState(() => _detecting = false);
+    }
   }
+
+  Future<void> _open(Guichet g) async {
+    setState(() => _opening = true);
+    try {
+      await _service.ouvrir(_estId!, g);
+      if (!mounted) return;
+      await Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => GuichetScreen(
+          estId: _estId!,
+          estNom: _estNom,
+          guichet: g,
+          serviceNames: _serviceNames,
+        ),
+      ));
+    } catch (_) {
+      _toast('Impossible d\'ouvrir le guichet. Réessayez.');
+    } finally {
+      if (mounted) setState(() => _opening = false);
+    }
+  }
+
+  void _toast(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  String _services(Guichet g) =>
+      g.serviceIds.map((id) => _serviceNames[id] ?? '?').join(', ');
+
+  String _etat(String etat) => switch (etat) {
+        GuichetEtat.libre => 'Libre',
+        GuichetEtat.occupe => 'Occupé',
+        _ => 'Fermé',
+      };
 
   @override
   Widget build(BuildContext context) {
@@ -52,90 +125,93 @@ class _SetupScreenState extends State<SetupScreen> {
                 const SizedBox(height: 18),
                 const Text('QLESS · Guichet',
                     style: TextStyle(fontSize: 26, fontWeight: FontWeight.w800, color: AppColors.ink)),
-                const Text('Choisissez votre poste.', style: TextStyle(color: AppColors.muted)),
+                const Text('Choisissez votre guichet.', style: TextStyle(color: AppColors.muted)),
                 const SizedBox(height: 24),
                 const Text('Établissement', style: TextStyle(fontWeight: FontWeight.w700)),
                 const SizedBox(height: 6),
-                FutureBuilder<QuerySnapshot<Map<String, dynamic>>>(
-                  future: _establishments,
-                  builder: (context, s) {
-                    if (s.hasError) {
-                      return const Text('Impossible de charger les établissements.',
-                          style: TextStyle(color: AppColors.danger));
-                    }
-                    if (!s.hasData) return const LinearProgressIndicator();
-                    return DropdownButtonFormField<String>(
-                      initialValue: _estId,
-                      hint: const Text('Sélectionner'),
-                      items: [
-                        for (final d in s.data!.docs)
-                          DropdownMenuItem(value: d.id, child: Text((d.data()['nom'] ?? '') as String)),
-                      ],
-                      onChanged: (id) {
-                        if (id == null) return;
-                        final doc = s.data!.docs.firstWhere((d) => d.id == id);
-                        _pickEstablishment(id, (doc.data()['nom'] ?? '') as String);
-                      },
-                    );
-                  },
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(_estNom.isEmpty ? '…' : _estNom,
+                          style: const TextStyle(fontSize: 16, color: AppColors.ink)),
+                    ),
+                    TextButton(onPressed: AuthService().signOut, child: const Text('Se déconnecter')),
+                  ],
                 ),
                 const SizedBox(height: 18),
-                const Text('Service', style: TextStyle(fontWeight: FontWeight.w700)),
+                const Text('Guichet', style: TextStyle(fontWeight: FontWeight.w700)),
                 const SizedBox(height: 6),
-                if (_services == null)
-                  const Text('Choisissez d\'abord un établissement.', style: TextStyle(color: AppColors.muted))
+                if (_estId == null)
+                  const LinearProgressIndicator()
+                else if (_detecting || _guichets == null)
+                  const LinearProgressIndicator()
                 else
-                  FutureBuilder<QuerySnapshot<Map<String, dynamic>>>(
-                    future: _services,
+                  StreamBuilder<List<Guichet>>(
+                    stream: _guichets,
                     builder: (context, s) {
+                      if (s.hasError) {
+                        return const Text('Impossible de charger les guichets.',
+                            style: TextStyle(color: AppColors.danger));
+                      }
                       if (!s.hasData) return const LinearProgressIndicator();
-                      return DropdownButtonFormField<String>(
-                        key: ValueKey(_estId),
-                        initialValue: _serviceId,
-                        hint: const Text('Sélectionner'),
-                        items: [
-                          for (final d in s.data!.docs)
-                            DropdownMenuItem(value: d.id, child: Text((d.data()['nom'] ?? '') as String)),
+                      final list = s.data!;
+                      if (list.isEmpty) {
+                        return const Text('Aucun guichet pour cet établissement.',
+                            style: TextStyle(color: AppColors.muted));
+                      }
+                      return Column(
+                        children: [
+                          for (final g in list)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 8),
+                              child: Material(
+                                color: _guichetId == g.id ? AppColors.primaryLight : Colors.white,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                  side: BorderSide(
+                                    color: _guichetId == g.id ? AppColors.primary : AppColors.border,
+                                  ),
+                                ),
+                                child: ListTile(
+                                  onTap: () => setState(() => _guichetId = g.id),
+                                  title: Text(g.nom, style: const TextStyle(fontWeight: FontWeight.w700)),
+                                  subtitle: Text(_services(g)),
+                                  trailing: Text(_etat(g.etat),
+                                      style: const TextStyle(color: AppColors.muted, fontWeight: FontWeight.w600)),
+                                ),
+                              ),
+                            ),
+                          const SizedBox(height: 20),
+                          FilledButton(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: AppColors.primary,
+                              minimumSize: const Size.fromHeight(52),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            ),
+                            onPressed: (_guichetId == null || _opening)
+                                ? null
+                                : () {
+                                    final g = list.where((x) => x.id == _guichetId);
+                                    if (g.isNotEmpty) _open(g.first);
+                                  },
+                            child: const Text('Ouvrir le guichet', style: TextStyle(fontWeight: FontWeight.w700)),
+                          ),
+                          const SizedBox(height: 10),
+                          OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              minimumSize: const Size.fromHeight(48),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            ),
+                            onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                              builder: (_) => DashboardScreen(estId: _estId!, estNom: _estNom),
+                            )),
+                            icon: const Icon(Icons.insights),
+                            label: const Text('Tableau de bord'),
+                          ),
                         ],
-                        onChanged: (id) {
-                          if (id == null) return;
-                          final doc = s.data!.docs.firstWhere((d) => d.id == id);
-                          setState(() {
-                            _serviceId = id;
-                            _serviceNom = (doc.data()['nom'] ?? '') as String;
-                          });
-                        },
                       );
                     },
                   ),
-                const SizedBox(height: 18),
-                const Text('Numéro de guichet', style: TextStyle(fontWeight: FontWeight.w700)),
-                const SizedBox(height: 6),
-                DropdownButtonFormField<int>(
-                  initialValue: _guichet,
-                  items: [for (var i = 1; i <= 6; i++) DropdownMenuItem(value: i, child: Text('Guichet $i'))],
-                  onChanged: (v) => setState(() => _guichet = v ?? 1),
-                ),
-                const SizedBox(height: 28),
-                FilledButton(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: AppColors.primary,
-                    minimumSize: const Size.fromHeight(52),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                  onPressed: _serviceId == null
-                      ? null
-                      : () => Navigator.of(context).push(MaterialPageRoute(
-                            builder: (_) => GuichetScreen(
-                              estId: _estId!,
-                              estNom: _estNom,
-                              serviceId: _serviceId!,
-                              serviceNom: _serviceNom,
-                              guichet: _guichet,
-                            ),
-                          )),
-                  child: const Text('Ouvrir le guichet', style: TextStyle(fontWeight: FontWeight.w700)),
-                ),
               ],
             ),
           ),

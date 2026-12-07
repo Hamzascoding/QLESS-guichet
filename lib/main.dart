@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 
 import 'app_colors.dart';
 import 'firebase_options.dart';
-import 'screens/setup_screen.dart';
+import 'screens/auth_gate.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -27,9 +27,12 @@ class GuichetApp extends StatelessWidget {
           secondary: AppColors.accent,
         ),
         scaffoldBackgroundColor: Colors.white,
-        appBarTheme: const AppBarTheme(backgroundColor: Colors.white, foregroundColor: AppColors.ink),
+        appBarTheme: const AppBarTheme(
+          backgroundColor: Colors.white,
+          foregroundColor: AppColors.ink,
+        ),
       ),
-      home: const SetupScreen(),
+      home: const AuthGate(),
     );
   }
 }

@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 
 /// Erreur métier avec un message prêt à afficher.
 class GuichetException implements Exception {
@@ -6,89 +7,401 @@ class GuichetException implements Exception {
   final String message;
 }
 
+/// Statuts d'un ticket : mêmes valeurs que dans l'application citoyen.
+class TicketStatus {
+  static const enAttente = 'en_attente';
+  static const appele = 'appele';
+  static const enService = 'en_service';
+  static const termine = 'termine';
+  static const annule = 'annule';
+  static const absent = 'absent';
+
+  /// Ticket pris en charge par un guichet (appelé ou en service).
+  static const auGuichet = [appele, enService];
+}
+
+/// États d'un guichet.
+class GuichetEtat {
+  static const libre = 'libre';
+  static const occupe = 'occupe';
+  static const ferme = 'ferme';
+}
+
 /// Un ticket vu depuis le guichet.
 class QueueTicket {
-  const QueueTicket({required this.id, required this.numero, required this.prefixe, required this.statut});
+  const QueueTicket({
+    required this.id,
+    required this.numero,
+    required this.prefixe,
+    required this.statut,
+    required this.serviceId,
+    required this.serviceNom,
+    this.guichetId,
+    this.heureCreation,
+  });
 
   final String id;
   final int numero;
   final String prefixe;
   final String statut;
+  final String serviceId;
+  final String serviceNom;
+  final String? guichetId;
+  final DateTime? heureCreation;
 
   String get label => '$prefixe-${numero.toString().padLeft(3, '0')}';
-  bool get appele => statut == 'appele';
+  bool get appele => statut == TicketStatus.appele;
+  bool get enService => statut == TicketStatus.enService;
+  bool get auGuichet => TicketStatus.auGuichet.contains(statut);
+  bool get enAttente => statut == TicketStatus.enAttente;
+
+  factory QueueTicket.fromDoc(DocumentSnapshot<Map<String, dynamic>> d) {
+    final m = d.data() ?? {};
+    return QueueTicket(
+      id: d.id,
+      numero: (m['numero'] as num?)?.toInt() ?? 0,
+      prefixe: (m['prefixe'] ?? 'T') as String,
+      statut: (m['statut'] ?? '') as String,
+      serviceId: (m['serviceId'] ?? '') as String,
+      serviceNom: (m['serviceNom'] ?? '') as String,
+      guichetId: m['guichetId'] as String?,
+      heureCreation: (m['heureCreation'] as Timestamp?)?.toDate(),
+    );
+  }
 }
 
-/// Actions du travailleur sur la file d'un service.
+/// Un guichet (poste de travail) d'un établissement.
+/// Stocké dans establishments/{id}/guichets/{guichetId}.
+class Guichet {
+  const Guichet({
+    required this.id,
+    required this.nom,
+    required this.numero,
+    required this.serviceIds,
+    required this.etat,
+    this.ticketEnCoursId,
+  });
+
+  final String id;
+  final String nom;
+  final int numero;
+  final List<String> serviceIds;
+  final String etat;
+  final String? ticketEnCoursId;
+
+  bool get ouvert => etat != GuichetEtat.ferme;
+
+  factory Guichet.fromDoc(DocumentSnapshot<Map<String, dynamic>> d) {
+    final m = d.data() ?? {};
+    return Guichet(
+      id: d.id,
+      nom: (m['nom'] ?? 'Guichet') as String,
+      numero: (m['numero'] as num?)?.toInt() ?? 0,
+      serviceIds: (m['serviceIds'] as List?)?.whereType<String>().toList() ?? const [],
+      etat: (m['etat'] ?? GuichetEtat.ferme) as String,
+      ticketEnCoursId: m['ticketEnCoursId'] as String?,
+    );
+  }
+}
+
+/// Actions du travailleur sur son guichet et les files qu'il traite.
 class GuichetService {
   final _db = FirebaseFirestore.instance;
 
-  DocumentReference<Map<String, dynamic>> _queue(String estId, String serviceId) =>
-      _db.collection('establishments').doc(estId).collection('queues').doc(serviceId);
+  DocumentReference<Map<String, dynamic>> _est(String estId) =>
+      _db.collection('establishments').doc(estId);
 
-  /// Tickets en attente ou appelés d'un service, triés par numéro, en direct.
-  Stream<List<QueueTicket>> tickets(String estId, String serviceId) {
-    return _db.collection('tickets').where('serviceId', isEqualTo: serviceId).snapshots().map((s) {
-      final list = s.docs
-          .where((d) => d.data()['etablissementId'] == estId)
-          .where((d) => d.data()['statut'] == 'en_attente' || d.data()['statut'] == 'appele')
-          .map((d) {
-        final m = d.data();
-        return QueueTicket(
-          id: d.id,
-          numero: (m['numero'] as num?)?.toInt() ?? 0,
-          prefixe: (m['prefixe'] ?? 'T') as String,
-          statut: (m['statut'] ?? '') as String,
-        );
-      }).toList();
-      list.sort((a, b) => a.numero.compareTo(b.numero));
+  DocumentReference<Map<String, dynamic>> _queue(String estId, String serviceId) =>
+      _est(estId).collection('queues').doc(serviceId);
+
+  DocumentReference<Map<String, dynamic>> _guichet(String estId, String guichetId) =>
+      _est(estId).collection('guichets').doc(guichetId);
+
+  /// Services d'un établissement (id → nom, temps moyen), pour le tableau de bord.
+  Future<Map<String, (String, int)>> services(String estId) async {
+    final snap = await _est(estId).collection('services').get();
+    return {
+      for (final d in snap.docs)
+        d.id: ((d.data()['nom'] ?? '') as String, (d.data()['tempsMoyen'] as num?)?.toInt() ?? 5),
+    };
+  }
+
+  /// Noms des services d'un établissement (id → nom).
+  Future<Map<String, String>> serviceNames(String estId) async {
+    final snap = await _est(estId).collection('services').get();
+    return {for (final d in snap.docs) d.id: (d.data()['nom'] ?? '') as String};
+  }
+
+  /// Guichets d'un établissement, triés par numéro, en direct.
+  Stream<List<Guichet>> guichets(String estId) {
+    return _est(estId).collection('guichets').snapshots().map((s) {
+      final list = s.docs.map(Guichet.fromDoc).toList()
+        ..sort((a, b) => a.numero.compareTo(b.numero));
       return list;
     });
   }
 
-  /// État de la file (etat, ticketEnCours, dernierNumero), en direct.
-  Stream<Map<String, dynamic>> queue(String estId, String serviceId) {
-    return _queue(estId, serviceId).snapshots().map((d) => d.data() ?? {});
-  }
+  /// Un guichet, en direct.
+  Stream<Guichet> guichet(String estId, String guichetId) =>
+      _guichet(estId, guichetId).snapshots().map(Guichet.fromDoc);
 
-  /// Appelle le prochain ticket : il passe à « appelé », la file avance,
-  /// et le ticket précédemment appelé est terminé.
-  Future<void> appelerSuivant(String estId, String serviceId) async {
-    final snap = await _db.collection('tickets').where('serviceId', isEqualTo: serviceId).get();
-    final docs = snap.docs.where((d) => d.data()['etablissementId'] == estId).toList();
-
-    final waiting = docs.where((d) => d.data()['statut'] == 'en_attente').toList()
-      ..sort((a, b) => (a.data()['numero'] as num).compareTo(b.data()['numero'] as num));
-    if (waiting.isEmpty) throw GuichetException('Aucun ticket en attente.');
-    final next = waiting.first;
-    final previous = docs.where((d) => d.data()['statut'] == 'appele').toList();
-
-    await _db.runTransaction((tx) async {
-      final fresh = await tx.get(next.reference);
-      if (fresh.data()?['statut'] != 'en_attente') {
-        throw GuichetException('Ce ticket vient d\'être annulé. Réessayez.');
-      }
-      tx.set(_queue(estId, serviceId), {'ticketEnCours': next.data()['numero']}, SetOptions(merge: true));
-      tx.update(next.reference, {'statut': 'appele', 'appeleLe': FieldValue.serverTimestamp()});
-      for (final p in previous) {
-        tx.update(p.reference, {'statut': 'termine'});
-      }
-    });
-  }
-
-  /// Termine le ticket actuellement appelé.
-  Future<void> cloturer(String estId, String serviceId) async {
-    final snap = await _db.collection('tickets').where('serviceId', isEqualTo: serviceId).get();
+  /// Détection des guichets. L'API des établissements n'existe pas encore :
+  /// si l'établissement n'a aucun guichet, on crée un guichet par service actif.
+  /// Quand l'API existera, cette méthode importera ses guichets (champ externalId).
+  Future<void> detecterGuichets(String estId) async {
+    final existing = await _est(estId).collection('guichets').limit(1).get();
+    if (existing.docs.isNotEmpty) return;
+    final services = await _est(estId).collection('services').get();
+    final actifs = services.docs.where((d) => d.data()['actif'] != false).toList();
     final batch = _db.batch();
-    for (final d in snap.docs) {
-      if (d.data()['etablissementId'] == estId && d.data()['statut'] == 'appele') {
-        batch.update(d.reference, {'statut': 'termine'});
-      }
+    for (var i = 0; i < actifs.length; i++) {
+      batch.set(_est(estId).collection('guichets').doc(), {
+        'nom': 'Guichet ${i + 1}',
+        'numero': i + 1,
+        'serviceIds': [actifs[i].id],
+        'etat': GuichetEtat.ferme,
+        'agentUid': null,
+        'ticketEnCoursId': null,
+        'externalId': null,
+        'majLe': FieldValue.serverTimestamp(),
+      });
     }
     await batch.commit();
   }
 
-  /// Ouvre ou ferme la file (les citoyens ne peuvent plus prendre de ticket si elle est fermée).
+  /// Tickets en attente ou appelés des services du guichet, en direct.
+  /// Tri : en attente du plus ancien au plus récent.
+  Stream<List<QueueTicket>> tickets(String estId, List<String> serviceIds) {
+    if (serviceIds.isEmpty) return Stream.value(const <QueueTicket>[]);
+    // Seuls les tickets actifs de l'établissement sont lus (pas l'historique).
+    return _db
+        .collection('tickets')
+        .where('etablissementId', isEqualTo: estId)
+        .where('statut', whereIn: [TicketStatus.enAttente, ...TicketStatus.auGuichet])
+        .snapshots()
+        .map((s) {
+          final list = s.docs
+              .where((d) => serviceIds.contains(d.data()['serviceId']))
+              .map(QueueTicket.fromDoc)
+              .toList()
+            ..sort(_ordreAppel);
+          return list;
+        });
+  }
+
+  /// Plus ancien d'abord ; à heure égale ou inconnue, plus petit numéro d'abord.
+  static int _ordreAppel(QueueTicket a, QueueTicket b) {
+    final ha = a.heureCreation, hb = b.heureCreation;
+    if (ha != null && hb != null && ha != hb) return ha.compareTo(hb);
+    if (ha == null && hb != null) return 1;
+    if (ha != null && hb == null) return -1;
+    return a.numero.compareTo(b.numero);
+  }
+
+  /// État des files des services (id → données de la file), en direct.
+  Stream<Map<String, Map<String, dynamic>>> queues(String estId) {
+    return _est(estId).collection('queues').snapshots().map(
+          (s) => {for (final d in s.docs) d.id: d.data()},
+        );
+  }
+
+  /// Ouvre le guichet et remet ses files en cohérence avec les tickets réels.
+  Future<void> ouvrir(String estId, Guichet g) async {
+    for (final s in g.serviceIds) {
+      await resynchroniserFile(estId, s);
+    }
+    await _guichet(estId, g.id).update({
+      'etat': g.ticketEnCoursId == null ? GuichetEtat.libre : GuichetEtat.occupe,
+      'agentUid': FirebaseAuth.instance.currentUser?.uid,
+      'majLe': FieldValue.serverTimestamp(),
+    });
+  }
+
+  /// Ferme le guichet. Refusé tant qu'un ticket est en cours.
+  Future<void> fermer(String estId, String guichetId) async {
+    await _db.runTransaction((tx) async {
+      final snap = await tx.get(_guichet(estId, guichetId));
+      if (snap.data()?['ticketEnCoursId'] != null) {
+        throw GuichetException('Clôturez d\'abord le ticket en cours.');
+      }
+      tx.update(snap.reference, {
+        'etat': GuichetEtat.ferme,
+        'agentUid': null,
+        'majLe': FieldValue.serverTimestamp(),
+      });
+    });
+  }
+
+  /// Reconstruit `attente` (numéros en attente) et `actifs` (citoyens avec un ticket actif)
+  /// à partir des tickets réels. Corrige les anciennes données et les files de démonstration.
+  Future<void> resynchroniserFile(String estId, String serviceId) async {
+    // Le filtre sur etablissementId est exigé par les règles de sécurité.
+    final snap = await _db
+        .collection('tickets')
+        .where('etablissementId', isEqualTo: estId)
+        .where('serviceId', isEqualTo: serviceId)
+        .get();
+    final docs = snap.docs;
+    final attente = <int>[];
+    final actifs = <String>{};
+    // Numérotation remise à 1 chaque jour (UTC) : pour le maximum, seuls comptent
+    // les tickets du jour et les tickets encore actifs (en attente ou au guichet).
+    final now = DateTime.now().toUtc();
+    var maxNumero = 0;
+    for (final d in docs) {
+      final m = d.data();
+      final n = (m['numero'] as num?)?.toInt() ?? 0;
+      final cree = (m['heureCreation'] as Timestamp?)?.toDate().toUtc();
+      final duJour = cree == null ||
+          (cree.year == now.year && cree.month == now.month && cree.day == now.day);
+      final actif = m['statut'] == TicketStatus.enAttente || TicketStatus.auGuichet.contains(m['statut']);
+      if ((duJour || actif) && n > maxNumero) maxNumero = n;
+      if (m['statut'] == TicketStatus.enAttente) attente.add(n);
+      if (m['statut'] == TicketStatus.enAttente || TicketStatus.auGuichet.contains(m['statut'])) {
+        final u = m['utilisateur'];
+        if (u is String) actifs.add(u);
+      }
+    }
+    attente.sort();
+    await _db.runTransaction((tx) async {
+      final q = await tx.get(_queue(estId, serviceId));
+      final jour = now.year * 10000 + now.month * 100 + now.day;
+      final memeJour = (q.data()?['jour'] as num?)?.toInt() == jour;
+      final dernier = memeJour ? (q.data()?['dernierNumero'] as num?)?.toInt() ?? 0 : 0;
+      tx.set(
+        q.reference,
+        {
+          'attente': attente,
+          'actifs': actifs.toList(),
+          'dernierNumero': dernier > maxNumero ? dernier : maxNumero,
+        },
+        SetOptions(merge: true),
+      );
+    });
+  }
+
+  /// Appelle le prochain ticket pour ce guichet, parmi tous ses services :
+  /// le ticket en cours de CE guichet est terminé, le suivant passe à « appelé »
+  /// avec le nom du guichet. Les autres guichets ne sont pas touchés.
+  Future<void> appelerSuivant(String estId, Guichet g) async {
+    if (g.serviceIds.isEmpty) throw GuichetException('Aucun service affecté à ce guichet.');
+    final snap = await _db
+        .collection('tickets')
+        .where('etablissementId', isEqualTo: estId)
+        .where('statut', isEqualTo: TicketStatus.enAttente)
+        .get();
+    final candidats = snap.docs
+        .where((d) => g.serviceIds.contains(d.data()['serviceId']))
+        .map(QueueTicket.fromDoc)
+        .toList()
+      ..sort(_ordreAppel);
+    if (candidats.isEmpty) throw GuichetException('Aucun ticket en attente.');
+
+    // Si un candidat vient d'être annulé ou appelé ailleurs, on essaie le suivant.
+    for (final c in candidats.take(5)) {
+      final ok = await _db.runTransaction<bool>((tx) async {
+        // Lectures d'abord (règle des transactions Firestore).
+        final gSnap = await tx.get(_guichet(estId, g.id));
+        final gData = gSnap.data() ?? {};
+        if (gData['etat'] == GuichetEtat.ferme) {
+          throw GuichetException('Ce guichet est fermé.');
+        }
+        final ticketRef = _db.collection('tickets').doc(c.id);
+        final tSnap = await tx.get(ticketRef);
+        if (tSnap.data()?['statut'] != TicketStatus.enAttente) return false;
+
+        final prevId = gData['ticketEnCoursId'] as String?;
+        DocumentSnapshot<Map<String, dynamic>>? prevSnap;
+        if (prevId != null) prevSnap = await tx.get(_db.collection('tickets').doc(prevId));
+
+        // Écritures.
+        if (prevSnap != null && TicketStatus.auGuichet.contains(prevSnap.data()?['statut'])) {
+          _terminer(tx, prevSnap);
+        }
+        tx.update(ticketRef, {
+          'statut': TicketStatus.appele,
+          'appeleLe': FieldValue.serverTimestamp(),
+          'guichetId': g.id,
+          'guichetNom': gData['nom'] ?? g.nom,
+        });
+        tx.set(
+          _queue(estId, c.serviceId),
+          {
+            'ticketEnCours': c.numero,
+            'attente': FieldValue.arrayRemove([c.numero]),
+          },
+          SetOptions(merge: true),
+        );
+        tx.update(gSnap.reference, {
+          'ticketEnCoursId': c.id,
+          'etat': GuichetEtat.occupe,
+          'majLe': FieldValue.serverTimestamp(),
+        });
+        return true;
+      });
+      if (ok) return;
+    }
+    throw GuichetException('La file vient de changer. Réessayez.');
+  }
+
+  /// Le citoyen appelé s'est présenté : son ticket passe « en service ».
+  Future<void> commencerService(String estId, String guichetId) async {
+    await _db.runTransaction((tx) async {
+      final gSnap = await tx.get(_guichet(estId, guichetId));
+      final id = gSnap.data()?['ticketEnCoursId'] as String?;
+      if (id == null) throw GuichetException('Aucun ticket en cours.');
+      final tSnap = await tx.get(_db.collection('tickets').doc(id));
+      if (tSnap.data()?['statut'] != TicketStatus.appele) {
+        throw GuichetException('Ce ticket n\'est plus à l\'état « appelé ».');
+      }
+      tx.update(tSnap.reference, {
+        'statut': TicketStatus.enService,
+        'debutServiceLe': FieldValue.serverTimestamp(),
+      });
+    });
+  }
+
+  /// Termine le ticket en cours de CE guichet uniquement (appelé ou en service).
+  Future<void> cloturer(String estId, String guichetId) =>
+      _liberer(estId, guichetId, TicketStatus.termine);
+
+  /// Le citoyen appelé ne s'est pas présenté : ticket « absent », le guichet est libéré.
+  Future<void> marquerAbsent(String estId, String guichetId) =>
+      _liberer(estId, guichetId, TicketStatus.absent);
+
+  Future<void> _liberer(String estId, String guichetId, String statutFinal) async {
+    await _db.runTransaction((tx) async {
+      final gSnap = await tx.get(_guichet(estId, guichetId));
+      final id = gSnap.data()?['ticketEnCoursId'] as String?;
+      if (id == null) throw GuichetException('Aucun ticket en cours.');
+      final tSnap = await tx.get(_db.collection('tickets').doc(id));
+      final statut = tSnap.data()?['statut'];
+      if (statutFinal == TicketStatus.absent && statut != TicketStatus.appele) {
+        throw GuichetException('Seul un ticket appelé peut être marqué absent.');
+      }
+      if (TicketStatus.auGuichet.contains(statut)) _terminer(tx, tSnap, statutFinal);
+      tx.update(gSnap.reference, {
+        'ticketEnCoursId': null,
+        'etat': GuichetEtat.libre,
+        'majLe': FieldValue.serverTimestamp(),
+      });
+    });
+  }
+
+  /// Passe un ticket du guichet à son statut final (« terminé » ou « absent »)
+  /// et libère le citoyen dans sa file (il peut reprendre un ticket).
+  void _terminer(Transaction tx, DocumentSnapshot<Map<String, dynamic>> t,
+      [String statutFinal = TicketStatus.termine]) {
+    final m = t.data()!;
+    tx.update(t.reference, {'statut': statutFinal, 'termineLe': FieldValue.serverTimestamp()});
+    tx.set(
+      _queue(m['etablissementId'] as String, m['serviceId'] as String),
+      {'actifs': FieldValue.arrayRemove([m['utilisateur']])},
+      SetOptions(merge: true),
+    );
+  }
+
+  /// Ouvre ou ferme la file d'un service (les citoyens ne peuvent plus prendre de ticket si elle est fermée).
   Future<void> setOuverte(String estId, String serviceId, bool ouverte) {
     return _queue(estId, serviceId).set({'etat': ouverte ? 'ouverte' : 'fermee'}, SetOptions(merge: true));
   }
