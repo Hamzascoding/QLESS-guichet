@@ -125,4 +125,20 @@ void main() {
     expect(lireEntier(3.0), 3);
     expect(lireDate('2026-12-19'), isNull);
   });
+  test('ticket de démonstration jamais expiré', () {
+    final now = DateTime.utc(2026, 12, 19, 10);
+    final vieux = DateTime.utc(2026, 12, 5, 13);
+    expect(FileReconstruite.ticketAncien(vieux, now, demo: true), isFalse);
+    expect(FileReconstruite.ticketAncien(vieux, now), isTrue);
+  });
+
+  test('un ticket de démonstration actif garde son numéro réservé', () {
+    final now = DateTime.utc(2026, 12, 19, 10);
+    final f = FileReconstruite.depuisTickets([
+      {'numero': 31, 'statut': TicketStatus.appele, 'utilisateur': 'demo', 'demo': true,
+       'heureCreation': Timestamp.fromDate(DateTime.utc(2026, 12, 5))},
+    ], now);
+    expect(f.maxNumero, 31);
+    expect(f.actifs, ['demo']);
+  });
 }

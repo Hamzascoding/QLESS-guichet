@@ -44,6 +44,7 @@ class QueueTicket {
     required this.serviceNom,
     this.guichetId,
     this.heureCreation,
+    this.demo = false,
   });
 
   final String id;
@@ -54,6 +55,10 @@ class QueueTicket {
   final String serviceNom;
   final String? guichetId;
   final DateTime? heureCreation;
+
+  /// Ticket de démonstration (champ `demo: true`, posé uniquement depuis la console) :
+  /// jamais expiré, pour que les files de démonstration restent visibles.
+  final bool demo;
 
   String get label => '$prefixe-${numero.toString().padLeft(3, '0')}';
   bool get appele => statut == TicketStatus.appele;
@@ -72,6 +77,7 @@ class QueueTicket {
       serviceNom: lireTexte(m['serviceNom']),
       guichetId: m['guichetId'] is String ? m['guichetId'] as String : null,
       heureCreation: lireDate(m['heureCreation']),
+      demo: m['demo'] == true,
     );
   }
 }
@@ -150,8 +156,9 @@ class FileReconstruite {
 
   /// Ticket pris un jour (UTC) antérieur à [nowUtc] : il ne sera plus servi.
   /// Même découpage des jours que la numérotation (`jour`). Heure inconnue : pas ancien.
-  static bool ticketAncien(DateTime? heureCreation, DateTime nowUtc) {
-    if (heureCreation == null) return false;
+  /// Un ticket de démonstration ([demo]) n'est jamais ancien.
+  static bool ticketAncien(DateTime? heureCreation, DateTime nowUtc, {bool demo = false}) {
+    if (demo || heureCreation == null) return false;
     final c = heureCreation.toUtc();
     return DateTime.utc(c.year, c.month, c.day).isBefore(DateTime.utc(nowUtc.year, nowUtc.month, nowUtc.day));
   }
@@ -285,7 +292,8 @@ class GuichetService {
   }
 
   /// Tickets des jours précédents encore en attente, appelés ou en service : ils ne seront
-  /// plus servis. Ils passent « absent » (jamais supprimés, tickets de démonstration compris),
+  /// plus servis. Ils passent « absent » (jamais supprimés ; les tickets de démonstration,
+  /// `demo: true`, ne sont pas touchés),
   /// les guichets qui les tiennent sont libérés et les files concernées remises en cohérence.
   /// Appelé à l'ouverture d'un guichet et à l'affichage du guichet ou du tableau de bord.
   Future<void> expirerAnciensTickets(String estId) async {
@@ -296,7 +304,8 @@ class GuichetService {
         .where('statut', whereIn: [TicketStatus.enAttente, ...TicketStatus.auGuichet])
         .get();
     final anciens = snap.docs
-        .where((d) => FileReconstruite.ticketAncien(lireDate(d.data()['heureCreation']), now))
+        .where((d) => FileReconstruite.ticketAncien(lireDate(d.data()['heureCreation']), now,
+            demo: d.data()['demo'] == true))
         .toList();
     if (anciens.isEmpty) return;
     final ids = {for (final d in anciens) d.id};
