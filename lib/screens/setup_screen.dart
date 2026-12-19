@@ -4,7 +4,9 @@ import 'package:flutter/material.dart';
 import '../app_colors.dart';
 import '../auth_service.dart';
 import '../guichet_service.dart';
+import '../l10n.dart';
 import 'dashboard_screen.dart';
+import 'footer.dart';
 import 'guichet_screen.dart';
 
 /// Choix du guichet, dans l'établissement de l'agent connecté uniquement.
@@ -26,7 +28,7 @@ class _SetupScreenState extends State<SetupScreen> {
   String? _guichetId;
   Stream<List<Guichet>>? _guichets;
   Stream<List<QueueTicket>>? _tickets;
-  Map<String, String> _serviceNames = const {};
+  Stream<Map<String, String>>? _serviceNames;
   bool _detecting = false;
   bool _opening = false;
 
@@ -41,12 +43,12 @@ class _SetupScreenState extends State<SetupScreen> {
     try {
       final doc = await _db.collection('establishments').doc(id).get();
       if (!doc.exists) {
-        _toast('Établissement introuvable. Contactez votre responsable.');
+        _toast((t) => t.establishmentNotFound);
         return;
       }
-      await _pickEstablishment(id, (doc.data()?['nom'] ?? '') as String);
+      await _pickEstablishment(id, lireTexte(doc.data()?['nom']));
     } catch (_) {
-      _toast('Impossible de charger votre établissement.');
+      _toast((t) => t.errLoadEstablishment);
     }
   }
 
@@ -61,15 +63,14 @@ class _SetupScreenState extends State<SetupScreen> {
     });
     try {
       await _service.detecterGuichets(id);
-      final names = await _service.serviceNames(id);
       if (!mounted || _estId != id) return;
       setState(() {
-        _serviceNames = names;
+        _serviceNames = _service.serviceNames(id);
         _guichets = _service.guichets(id);
-        _tickets = _service.tickets(id, names.keys.toList());
+        _tickets = _service.tickets(id);
       });
     } catch (_) {
-      _toast('Impossible de détecter les guichets.');
+      _toast((t) => t.errDetectGuichets);
     } finally {
       if (mounted) setState(() => _detecting = false);
     }
@@ -85,34 +86,36 @@ class _SetupScreenState extends State<SetupScreen> {
           estId: _estId!,
           estNom: _estNom,
           guichet: g,
-          serviceNames: _serviceNames,
         ),
       ));
     } catch (_) {
-      _toast('Impossible d\'ouvrir le guichet. Réessayez.');
+      _toast((t) => t.errOpenGuichet);
     } finally {
       if (mounted) setState(() => _opening = false);
     }
   }
 
-  void _toast(String text) {
+  /// Message traduit dans la langue affichée au moment où il apparaît.
+  void _toast(String Function(AppText) text) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text(AppText.of(context)))));
   }
 
-  String _services(Guichet g) =>
-      g.serviceIds.map((id) => _serviceNames[id] ?? '?').join(', ');
+  String _services(Guichet g, Map<String, String> names) =>
+      g.serviceIds.map((id) => names[id] ?? '…').join(', ');
 
   /// Fermé, ou personnes en attente et ticket en cours pour les services du guichet.
-  String _etat(Guichet g, Map<String, ServiceQueueSummary> resume) {
-    if (!g.ouvert) return 'Fermé';
+  String _etat(AppText t, Guichet g, Map<String, ServiceQueueSummary> resume) {
+    if (!g.ouvert) return t.closed;
     final s = ServiceQueueSummary.pour(resume, g.serviceIds);
-    return '${s.enAttente} en attente\nEn cours : ${s.enCoursLabel ?? '—'}';
+    return '${t.waiting(s.enAttente)}\n${t.nowServing(s.enCoursLabel ?? '—')}';
   }
 
   @override
   Widget build(BuildContext context) {
+    final t = AppText.of(context);
     return Scaffold(
+      bottomNavigationBar: const GuichetFooter(),
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(
@@ -127,11 +130,11 @@ class _SetupScreenState extends State<SetupScreen> {
                   child: const Icon(Icons.support_agent, color: Colors.white),
                 ),
                 const SizedBox(height: 18),
-                const Text('QLESS · Guichet',
-                    style: TextStyle(fontSize: 26, fontWeight: FontWeight.w800, color: AppColors.ink)),
-                const Text('Choisissez votre guichet.', style: TextStyle(color: AppColors.muted)),
+                Text(t.appTitle,
+                    style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800, color: AppColors.ink)),
+                Text(t.chooseGuichet, style: const TextStyle(color: AppColors.muted)),
                 const SizedBox(height: 24),
-                const Text('Établissement', style: TextStyle(fontWeight: FontWeight.w700)),
+                Text(t.establishment, style: const TextStyle(fontWeight: FontWeight.w700)),
                 const SizedBox(height: 6),
                 Row(
                   children: [
@@ -139,11 +142,11 @@ class _SetupScreenState extends State<SetupScreen> {
                       child: Text(_estNom.isEmpty ? '…' : _estNom,
                           style: const TextStyle(fontSize: 16, color: AppColors.ink)),
                     ),
-                    TextButton(onPressed: AuthService().signOut, child: const Text('Se déconnecter')),
+                    TextButton(onPressed: AuthService().signOut, child: Text(t.signOut)),
                   ],
                 ),
                 const SizedBox(height: 18),
-                const Text('Guichet', style: TextStyle(fontWeight: FontWeight.w700)),
+                Text(t.guichet, style: const TextStyle(fontWeight: FontWeight.w700)),
                 const SizedBox(height: 6),
                 if (_estId == null)
                   const LinearProgressIndicator()
@@ -154,18 +157,19 @@ class _SetupScreenState extends State<SetupScreen> {
                     stream: _guichets,
                     builder: (context, s) {
                       if (s.hasError) {
-                        return const Text('Impossible de charger les guichets.',
-                            style: TextStyle(color: AppColors.danger));
+                        return Text(t.errLoadGuichets, style: const TextStyle(color: AppColors.danger));
                       }
                       if (!s.hasData) return const LinearProgressIndicator();
                       final list = s.data!;
                       if (list.isEmpty) {
-                        return const Text('Aucun guichet pour cet établissement.',
-                            style: TextStyle(color: AppColors.muted));
+                        return Text(t.noGuichetHere, style: const TextStyle(color: AppColors.muted));
                       }
-                      return StreamBuilder<List<QueueTicket>>(
+                      return StreamBuilder<Map<String, String>>(
+                        stream: _serviceNames,
+                        builder: (context, nSnap) => StreamBuilder<List<QueueTicket>>(
                         stream: _tickets,
                         builder: (context, tSnap) {
+                          final names = nSnap.data ?? const <String, String>{};
                           final resume = ServiceQueueSummary.parService(tSnap.data ?? const []);
                           return Column(
                             children: [
@@ -183,8 +187,8 @@ class _SetupScreenState extends State<SetupScreen> {
                                     child: ListTile(
                                       onTap: () => setState(() => _guichetId = g.id),
                                       title: Text(g.nom, style: const TextStyle(fontWeight: FontWeight.w700)),
-                                      subtitle: Text(_services(g)),
-                                      trailing: Text(tSnap.hasData || !g.ouvert ? _etat(g, resume) : '…',
+                                      subtitle: Text(_services(g, names)),
+                                      trailing: Text(tSnap.hasData || !g.ouvert ? _etat(t, g, resume) : '…',
                                           textAlign: TextAlign.end,
                                           style: const TextStyle(color: AppColors.muted, fontWeight: FontWeight.w600)),
                                     ),
@@ -203,7 +207,7 @@ class _SetupScreenState extends State<SetupScreen> {
                                         final g = list.where((x) => x.id == _guichetId);
                                         if (g.isNotEmpty) _open(g.first);
                                       },
-                                child: const Text('Ouvrir le guichet', style: TextStyle(fontWeight: FontWeight.w700)),
+                                child: Text(t.openGuichet, style: const TextStyle(fontWeight: FontWeight.w700)),
                               ),
                               const SizedBox(height: 10),
                               OutlinedButton.icon(
@@ -215,11 +219,12 @@ class _SetupScreenState extends State<SetupScreen> {
                                   builder: (_) => DashboardScreen(estId: _estId!, estNom: _estNom),
                                 )),
                                 icon: const Icon(Icons.insights),
-                                label: const Text('Tableau de bord'),
+                                label: Text(t.dashboard),
                               ),
                             ],
                           );
                         },
+                        ),
                       );
                     },
                   ),

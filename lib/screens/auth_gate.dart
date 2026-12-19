@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../app_colors.dart';
 import '../auth_service.dart';
+import '../l10n.dart';
 import 'login_screen.dart';
 import 'setup_screen.dart';
 
@@ -36,12 +37,12 @@ class AuthGate extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        err is AgentException ? err.message : 'Impossible de charger votre profil.',
+                        err is AgentException ? AppText.of(context).notAgentAccount : AppText.of(context).errLoadProfile,
                         textAlign: TextAlign.center,
                         style: const TextStyle(color: AppColors.danger, fontWeight: FontWeight.w600),
                       ),
                       const SizedBox(height: 16),
-                      OutlinedButton(onPressed: auth.signOut, child: const Text('Se déconnecter')),
+                      OutlinedButton(onPressed: auth.signOut, child: Text(AppText.of(context).signOut)),
                     ],
                   ),
                 ),

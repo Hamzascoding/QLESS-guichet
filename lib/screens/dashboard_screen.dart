@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../app_colors.dart';
 import '../guichet_service.dart';
+import '../l10n.dart';
+import 'footer.dart';
 
 /// Tableau de bord de l'établissement, en direct :
 /// personnes en attente, attente moyenne, guichets ouverts, état de chaque file et de chaque guichet.
@@ -17,22 +19,31 @@ class DashboardScreen extends StatefulWidget {
 
 class _DashboardScreenState extends State<DashboardScreen> {
   final _service = GuichetService();
-  late final Future<Map<String, (String, int)>> _services = _service.services(widget.estId);
+  // Services, files, guichets et tickets suivis en direct.
+  late final Stream<Map<String, (String, int)>> _services = _service.services(widget.estId);
   late final Stream<Map<String, Map<String, dynamic>>> _queues = _service.queues(widget.estId);
   late final Stream<List<Guichet>> _guichets = _service.guichets(widget.estId);
-  Stream<List<QueueTicket>>? _tickets;
+  late final Stream<List<QueueTicket>> _tickets = _service.tickets(widget.estId);
+
+  @override
+  void initState() {
+    super.initState();
+    // Tickets des jours précédents : passés « absent », guichets libérés.
+    _service.expirerAnciensTickets(widget.estId).catchError((_) {});
+  }
 
   @override
   Widget build(BuildContext context) {
+    final t = AppText.of(context);
     return Scaffold(
-      appBar: AppBar(title: Text('Tableau de bord · ${widget.estNom}')),
-      body: FutureBuilder<Map<String, (String, int)>>(
-        future: _services,
+      appBar: AppBar(title: Text(t.dashboardTitle(widget.estNom))),
+      bottomNavigationBar: const GuichetFooter(),
+      body: StreamBuilder<Map<String, (String, int)>>(
+        stream: _services,
         builder: (context, sSnap) {
           if (sSnap.hasError) return const _Error();
           if (!sSnap.hasData) return const Center(child: CircularProgressIndicator());
           final services = sSnap.data!;
-          _tickets ??= _service.tickets(widget.estId, services.keys.toList());
           return StreamBuilder<Map<String, Map<String, dynamic>>>(
             stream: _queues,
             builder: (context, qSnap) => StreamBuilder<List<Guichet>>(
@@ -44,7 +55,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   if (!qSnap.hasData || !gSnap.hasData) {
                     return const Center(child: CircularProgressIndicator());
                   }
-                  return _body(services, qSnap.data!, gSnap.data!, tSnap.data ?? const []);
+                  return _body(t, services, qSnap.data!, gSnap.data!, tSnap.data ?? const []);
                 },
               ),
             ),
@@ -55,6 +66,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   Widget _body(
+    AppText t,
     Map<String, (String, int)> services,
     Map<String, Map<String, dynamic>> queues,
     List<Guichet> guichets,
@@ -86,38 +98,37 @@ class _DashboardScreenState extends State<DashboardScreen> {
       children: [
         Row(
           children: [
-            Expanded(child: _Kpi(value: '$totalAttente', label: 'en attente')),
+            Expanded(child: _Kpi(value: '$totalAttente', label: t.kpiWaiting)),
             const SizedBox(width: 10),
-            Expanded(child: _Kpi(value: '~$attenteMoyenne min', label: 'attente moyenne')),
+            Expanded(child: _Kpi(value: t.minutes(attenteMoyenne), label: t.kpiAverageWait)),
             const SizedBox(width: 10),
-            Expanded(child: _Kpi(value: '$ouverts/${guichets.length}', label: 'guichets ouverts')),
+            Expanded(child: _Kpi(value: '$ouverts/${guichets.length}', label: t.kpiOpenGuichets)),
           ],
         ),
         const SizedBox(height: 22),
-        const Text('Files par service', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
+        Text(t.queuesByService, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
         const SizedBox(height: 8),
         for (final r in rows)
           _Line(
             title: r.nom,
-            subtitle: '${r.ouverte ? 'File ouverte' : 'File fermée'} · En cours : ${r.enCours ?? '—'}',
-            trailing: '${r.enFile} en attente · ~${r.enFile * r.tempsMoyen} min',
+            subtitle: '${r.ouverte ? t.queueOpen : t.queueClosed} · '
+                '${r.enCours == null ? t.noTicketInProgress : t.nowServing(r.enCours!)}',
+            trailing: '${t.waiting(r.enFile)} · ${t.minutes(r.enFile * r.tempsMoyen)}',
             color: r.ouverte ? AppColors.ink : AppColors.muted,
           ),
         const SizedBox(height: 22),
-        const Text('Guichets', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
+        Text(t.guichets, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
         const SizedBox(height: 8),
-        if (guichets.isEmpty) const Text('Aucun guichet.', style: TextStyle(color: AppColors.muted)),
+        if (guichets.isEmpty) Text(t.noGuichet, style: const TextStyle(color: AppColors.muted)),
         for (final g in guichets)
           _Line(
             title: g.nom,
             subtitle: '${g.serviceIds.map((id) => services[id]?.$1 ?? '?').join(', ')}'
-                ' · ${ServiceQueueSummary.pour(resume, g.serviceIds).enAttente} en attente',
-            trailing: !g.ouvert
-                ? 'Fermé'
-                : 'En cours : ${labels[g.ticketEnCoursId]?.label ?? '—'}',
+                ' · ${t.waiting(ServiceQueueSummary.pour(resume, g.serviceIds).enAttente)}',
+            trailing: !g.ouvert ? t.closed : t.nowServing(labels[g.ticketEnCoursId]?.label ?? '—'),
             color: !g.ouvert
                 ? AppColors.muted
-                : (g.ticketEnCoursId != null ? AppColors.accent : AppColors.primary),
+                : (g.ticketEnCoursId != null ? AppColors.accentDark : AppColors.primary),
           ),
       ],
     );
@@ -190,8 +201,8 @@ class _Error extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const Center(
-      child: Text('Impossible de charger le tableau de bord.', style: TextStyle(color: AppColors.danger)),
+    return Center(
+      child: Text(AppText.of(context).errLoadDashboard, style: const TextStyle(color: AppColors.danger)),
     );
   }
 }

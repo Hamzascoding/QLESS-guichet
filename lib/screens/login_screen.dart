@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 
 import '../app_colors.dart';
 import '../auth_service.dart';
+import '../l10n.dart';
+import 'footer.dart';
 
 /// Connexion du travailleur de guichet. Les comptes sont créés par le responsable (pas d'inscription ici).
 class LoginScreen extends StatefulWidget {
@@ -34,9 +36,9 @@ class _LoginScreenState extends State<LoginScreen> {
     try {
       await _auth.signIn(_email.text, _password.text);
     } on FirebaseAuthException catch (e) {
-      if (mounted) setState(() => _error = AuthService.message(e.code));
+      if (mounted) setState(() => _error = AppText.of(context).authMessage(e.code));
     } catch (_) {
-      if (mounted) setState(() => _error = 'Une erreur est survenue. Réessayez.');
+      if (mounted) setState(() => _error = AppText.of(context).errGeneric);
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -44,7 +46,9 @@ class _LoginScreenState extends State<LoginScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final t = AppText.of(context);
     return Scaffold(
+      bottomNavigationBar: const GuichetFooter(),
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(
@@ -60,22 +64,22 @@ class _LoginScreenState extends State<LoginScreen> {
                   child: const Icon(Icons.support_agent, color: Colors.white),
                 ),
                 const SizedBox(height: 18),
-                const Text('QLESS · Guichet',
-                    style: TextStyle(fontSize: 26, fontWeight: FontWeight.w800, color: AppColors.ink)),
-                const Text('Connectez-vous avec votre compte guichet.', style: TextStyle(color: AppColors.muted)),
+                Text(t.appTitle,
+                    style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800, color: AppColors.ink)),
+                Text(t.loginSubtitle, style: const TextStyle(color: AppColors.muted)),
                 const SizedBox(height: 24),
                 TextField(
                   controller: _email,
                   keyboardType: TextInputType.emailAddress,
                   autofillHints: const [AutofillHints.email],
-                  decoration: const InputDecoration(labelText: 'E-mail', border: OutlineInputBorder()),
+                  decoration: InputDecoration(labelText: t.email, border: const OutlineInputBorder()),
                 ),
                 const SizedBox(height: 12),
                 TextField(
                   controller: _password,
                   obscureText: true,
                   onSubmitted: (_) => _submit(),
-                  decoration: const InputDecoration(labelText: 'Mot de passe', border: OutlineInputBorder()),
+                  decoration: InputDecoration(labelText: t.password, border: const OutlineInputBorder()),
                 ),
                 if (_error != null) ...[
                   const SizedBox(height: 12),
@@ -91,7 +95,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   onPressed: _loading ? null : _submit,
                   child: _loading
                       ? const SizedBox(height: 22, width: 22, child: CircularProgressIndicator(strokeWidth: 3))
-                      : const Text('Se connecter', style: TextStyle(fontWeight: FontWeight.w700)),
+                      : Text(t.signIn, style: const TextStyle(fontWeight: FontWeight.w700)),
                 ),
               ],
             ),

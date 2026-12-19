@@ -46,7 +46,6 @@ void main() {
       expect(r['a']!.enCoursLabel, 'E-001, E-002');
       expect(r['b']!.enAttente, 1);
       expect(r['b']!.enCoursLabel, isNull);
-      expect(r['b']!.texte, '1 en attente · Aucun ticket en cours');
       expect(r.containsKey('c'), isFalse);
     });
 
@@ -54,7 +53,7 @@ void main() {
       final g = ServiceQueueSummary.pour(r, ['a', 'b', 'c']);
       expect(g.enAttente, 3);
       expect(g.auGuichet.length, 2);
-      expect(ServiceQueueSummary.pour(r, ['c']).texte, '0 en attente · Aucun ticket en cours');
+      expect(ServiceQueueSummary.pour(r, ['c']).enAttente, 0);
     });
   });
   group('reconstruction de la file', () {
@@ -95,5 +94,35 @@ void main() {
       expect(FileReconstruite.memeFile(a, {...a, 'attente': [4]}), isFalse);
       expect(FileReconstruite.memeFile(null, null), isTrue);
     });
+  });
+  group('tickets des jours précédents', () {
+    final now = DateTime.utc(2026, 12, 19, 10);
+
+    test('veille ou avant : ancien ; même jour UTC ou heure inconnue : non', () {
+      expect(FileReconstruite.ticketAncien(DateTime.utc(2026, 12, 18, 23, 59), now), isTrue);
+      expect(FileReconstruite.ticketAncien(DateTime.utc(2026, 12, 5, 13), now), isTrue);
+      expect(FileReconstruite.ticketAncien(DateTime.utc(2026, 12, 19, 0, 1), now), isFalse);
+      expect(FileReconstruite.ticketAncien(null, now), isFalse);
+    });
+
+    test('#5 : après expiration, un ancien ticket ne compte plus dans la file du jour', () {
+      // Ancien ticket n°1 « appelé » hier, passé absent : la file du jour repart de zéro
+      // sans doublon de numéro avec un ticket encore au guichet.
+      Map<String, dynamic> t(int n, String statut, DateTime cree) =>
+          {'numero': n, 'statut': statut, 'utilisateur': 'u$n', 'heureCreation': Timestamp.fromDate(cree)};
+      final hier = now.subtract(const Duration(days: 1));
+      final avant = FileReconstruite.depuisTickets([t(1, TicketStatus.appele, hier)], now);
+      expect(avant.maxNumero, 1); // encore actif : le n°1 resterait pris
+      final apres = FileReconstruite.depuisTickets([t(1, TicketStatus.absent, hier)], now);
+      expect(apres.maxNumero, 0);
+      expect(apres.actifs, isEmpty);
+    });
+  });
+
+  test('lecture sûre des champs', () {
+    expect(lireTexte(42, 'x'), 'x');
+    expect(lireEntier('3'), 0);
+    expect(lireEntier(3.0), 3);
+    expect(lireDate('2026-12-19'), isNull);
   });
 }

@@ -1,6 +1,8 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
+import 'l10n.dart';
+
 /// Un travailleur de guichet : compte avec le rôle « agent », rattaché à un établissement.
 class Agent {
   const Agent({required this.uid, required this.nom, required this.etablissementId});
@@ -9,10 +11,8 @@ class Agent {
   final String etablissementId;
 }
 
-class AgentException implements Exception {
-  AgentException(this.message);
-  final String message;
-}
+/// Compte connecté qui n'est pas un compte guichet (texte : AppText.notAgentAccount).
+class AgentException implements Exception {}
 
 /// Connexion du travailleur et lecture de son profil (users/{uid}).
 class AuthService {
@@ -32,25 +32,18 @@ class AuthService {
     final m = doc.data() ?? {};
     final etab = m['etablissementId'];
     if (m['role'] != 'agent' || etab is! String || etab.isEmpty) {
-      throw AgentException('Ce compte n\'est pas un compte guichet.');
+      throw AgentException();
     }
-    return Agent(uid: user.uid, nom: (m['profil'] ?? user.email ?? '') as String, etablissementId: etab);
+    // Langue enregistrée par l'agent (sélecteur de langue en bas des écrans).
+    if (m['langue'] is String) AppSettings.setCode(m['langue']);
+    final nom = m['profil'] is String ? m['profil'] as String : (user.email ?? '');
+    return Agent(uid: user.uid, nom: nom, etablissementId: etab);
   }
 
-  static String message(String code) {
-    switch (code) {
-      case 'invalid-credential':
-      case 'wrong-password':
-      case 'user-not-found':
-        return 'E-mail ou mot de passe incorrect.';
-      case 'invalid-email':
-        return 'Adresse e-mail invalide.';
-      case 'network-request-failed':
-        return 'Pas de connexion internet. Réessayez.';
-      case 'too-many-requests':
-        return 'Trop de tentatives. Patientez un instant.';
-      default:
-        return 'Une erreur est survenue ($code).';
-    }
+  /// Change la langue affichée et la mémorise dans le profil de l'agent connecté.
+  Future<void> setLanguage(String code) async {
+    AppSettings.setCode(code);
+    final uid = _auth.currentUser?.uid;
+    if (uid != null) await _db.collection('users').doc(uid).update({'langue': code});
   }
 }
