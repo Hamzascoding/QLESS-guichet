@@ -70,6 +70,55 @@ class QueueTicket {
   }
 }
 
+/// État d'une file vu depuis les tickets réels : personnes en attente
+/// et ticket(s) actuellement traité(s) par un guichet (appelé ou en service).
+class ServiceQueueSummary {
+  const ServiceQueueSummary({this.enAttente = 0, this.auGuichet = const []});
+
+  final int enAttente;
+  final List<QueueTicket> auGuichet;
+
+  /// « C-031 » (plusieurs guichets : « C-031, C-032 »), ou null si aucun.
+  String? get enCoursLabel => auGuichet.isEmpty ? null : auGuichet.map((t) => t.label).join(', ');
+
+  /// Texte court : « 3 en attente · En cours : C-031 ».
+  String get texte {
+    final attente = '$enAttente en attente';
+    final cours = enCoursLabel;
+    return cours == null ? '$attente · Aucun ticket en cours' : '$attente · En cours : $cours';
+  }
+
+  /// Résumé par service (id du service → résumé), à partir des tickets actifs.
+  static Map<String, ServiceQueueSummary> parService(Iterable<QueueTicket> tickets) {
+    final attente = <String, int>{};
+    final auGuichet = <String, List<QueueTicket>>{};
+    for (final t in tickets) {
+      if (t.enAttente) attente[t.serviceId] = (attente[t.serviceId] ?? 0) + 1;
+      if (t.auGuichet) (auGuichet[t.serviceId] ??= []).add(t);
+    }
+    return {
+      for (final id in {...attente.keys, ...auGuichet.keys})
+        id: ServiceQueueSummary(
+          enAttente: attente[id] ?? 0,
+          auGuichet: (auGuichet[id] ?? [])..sort((a, b) => a.numero.compareTo(b.numero)),
+        ),
+    };
+  }
+
+  /// Résumé de plusieurs services réunis (les services d'un guichet).
+  static ServiceQueueSummary pour(Map<String, ServiceQueueSummary> parService, Iterable<String> serviceIds) {
+    var n = 0;
+    final cours = <QueueTicket>[];
+    for (final id in serviceIds) {
+      final s = parService[id];
+      if (s == null) continue;
+      n += s.enAttente;
+      cours.addAll(s.auGuichet);
+    }
+    return ServiceQueueSummary(enAttente: n, auGuichet: cours);
+  }
+}
+
 /// Un guichet (poste de travail) d'un établissement.
 /// Stocké dans establishments/{id}/guichets/{guichetId}.
 class Guichet {

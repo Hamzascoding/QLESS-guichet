@@ -25,6 +25,7 @@ class _SetupScreenState extends State<SetupScreen> {
   String _estNom = '';
   String? _guichetId;
   Stream<List<Guichet>>? _guichets;
+  Stream<List<QueueTicket>>? _tickets;
   Map<String, String> _serviceNames = const {};
   bool _detecting = false;
   bool _opening = false;
@@ -55,6 +56,7 @@ class _SetupScreenState extends State<SetupScreen> {
       _estNom = nom;
       _guichetId = null;
       _guichets = null;
+      _tickets = null;
       _detecting = true;
     });
     try {
@@ -64,6 +66,7 @@ class _SetupScreenState extends State<SetupScreen> {
       setState(() {
         _serviceNames = names;
         _guichets = _service.guichets(id);
+        _tickets = _service.tickets(id, names.keys.toList());
       });
     } catch (_) {
       _toast('Impossible de détecter les guichets.');
@@ -100,11 +103,12 @@ class _SetupScreenState extends State<SetupScreen> {
   String _services(Guichet g) =>
       g.serviceIds.map((id) => _serviceNames[id] ?? '?').join(', ');
 
-  String _etat(String etat) => switch (etat) {
-        GuichetEtat.libre => 'Libre',
-        GuichetEtat.occupe => 'Occupé',
-        _ => 'Fermé',
-      };
+  /// Fermé, ou personnes en attente et ticket en cours pour les services du guichet.
+  String _etat(Guichet g, Map<String, ServiceQueueSummary> resume) {
+    if (!g.ouvert) return 'Fermé';
+    final s = ServiceQueueSummary.pour(resume, g.serviceIds);
+    return '${s.enAttente} en attente\nEn cours : ${s.enCoursLabel ?? '—'}';
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -159,56 +163,63 @@ class _SetupScreenState extends State<SetupScreen> {
                         return const Text('Aucun guichet pour cet établissement.',
                             style: TextStyle(color: AppColors.muted));
                       }
-                      return Column(
-                        children: [
-                          for (final g in list)
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 8),
-                              child: Material(
-                                color: _guichetId == g.id ? AppColors.primaryLight : Colors.white,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(12),
-                                  side: BorderSide(
-                                    color: _guichetId == g.id ? AppColors.primary : AppColors.border,
+                      return StreamBuilder<List<QueueTicket>>(
+                        stream: _tickets,
+                        builder: (context, tSnap) {
+                          final resume = ServiceQueueSummary.parService(tSnap.data ?? const []);
+                          return Column(
+                            children: [
+                              for (final g in list)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 8),
+                                  child: Material(
+                                    color: _guichetId == g.id ? AppColors.primaryLight : Colors.white,
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(12),
+                                      side: BorderSide(
+                                        color: _guichetId == g.id ? AppColors.primary : AppColors.border,
+                                      ),
+                                    ),
+                                    child: ListTile(
+                                      onTap: () => setState(() => _guichetId = g.id),
+                                      title: Text(g.nom, style: const TextStyle(fontWeight: FontWeight.w700)),
+                                      subtitle: Text(_services(g)),
+                                      trailing: Text(tSnap.hasData || !g.ouvert ? _etat(g, resume) : '…',
+                                          textAlign: TextAlign.end,
+                                          style: const TextStyle(color: AppColors.muted, fontWeight: FontWeight.w600)),
+                                    ),
                                   ),
                                 ),
-                                child: ListTile(
-                                  onTap: () => setState(() => _guichetId = g.id),
-                                  title: Text(g.nom, style: const TextStyle(fontWeight: FontWeight.w700)),
-                                  subtitle: Text(_services(g)),
-                                  trailing: Text(_etat(g.etat),
-                                      style: const TextStyle(color: AppColors.muted, fontWeight: FontWeight.w600)),
+                              const SizedBox(height: 20),
+                              FilledButton(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: AppColors.primary,
+                                  minimumSize: const Size.fromHeight(52),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                                 ),
+                                onPressed: (_guichetId == null || _opening)
+                                    ? null
+                                    : () {
+                                        final g = list.where((x) => x.id == _guichetId);
+                                        if (g.isNotEmpty) _open(g.first);
+                                      },
+                                child: const Text('Ouvrir le guichet', style: TextStyle(fontWeight: FontWeight.w700)),
                               ),
-                            ),
-                          const SizedBox(height: 20),
-                          FilledButton(
-                            style: FilledButton.styleFrom(
-                              backgroundColor: AppColors.primary,
-                              minimumSize: const Size.fromHeight(52),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                            ),
-                            onPressed: (_guichetId == null || _opening)
-                                ? null
-                                : () {
-                                    final g = list.where((x) => x.id == _guichetId);
-                                    if (g.isNotEmpty) _open(g.first);
-                                  },
-                            child: const Text('Ouvrir le guichet', style: TextStyle(fontWeight: FontWeight.w700)),
-                          ),
-                          const SizedBox(height: 10),
-                          OutlinedButton.icon(
-                            style: OutlinedButton.styleFrom(
-                              minimumSize: const Size.fromHeight(48),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                            ),
-                            onPressed: () => Navigator.of(context).push(MaterialPageRoute(
-                              builder: (_) => DashboardScreen(estId: _estId!, estNom: _estNom),
-                            )),
-                            icon: const Icon(Icons.insights),
-                            label: const Text('Tableau de bord'),
-                          ),
-                        ],
+                              const SizedBox(height: 10),
+                              OutlinedButton.icon(
+                                style: OutlinedButton.styleFrom(
+                                  minimumSize: const Size.fromHeight(48),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                ),
+                                onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                                  builder: (_) => DashboardScreen(estId: _estId!, estNom: _estNom),
+                                )),
+                                icon: const Icon(Icons.insights),
+                                label: const Text('Tableau de bord'),
+                              ),
+                            ],
+                          );
+                        },
                       );
                     },
                   ),

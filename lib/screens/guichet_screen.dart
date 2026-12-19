@@ -74,6 +74,7 @@ class _GuichetScreenState extends State<GuichetScreen> {
                   final current = all.where((t) => t.id == g.ticketEnCoursId).toList();
                   final waiting = all.where((t) => t.enAttente).toList();
                   final cur = current.isEmpty ? null : current.first;
+                  final resume = ServiceQueueSummary.parService(all);
 
                   return ListView(
                     padding: const EdgeInsets.all(16),
@@ -178,9 +179,9 @@ class _GuichetScreenState extends State<GuichetScreen> {
                                   activeThumbColor: AppColors.primary,
                                   title: Text('File « ${widget.serviceNames[sid] ?? sid} »',
                                       style: const TextStyle(fontWeight: FontWeight.w600)),
-                                  subtitle: Text(queues[sid]?['etat'] == 'fermee'
-                                      ? 'Fermée aux nouveaux tickets.'
-                                      : 'Ouverte aux citoyens.'),
+                                  subtitle: Text(
+                                      '${queues[sid]?['etat'] == 'fermee' ? 'Fermée aux nouveaux tickets.' : 'Ouverte aux citoyens.'}\n'
+                                      '${(resume[sid] ?? const ServiceQueueSummary()).texte}'),
                                   value: queues[sid]?['etat'] != 'fermee',
                                   onChanged: _busy
                                       ? null
@@ -195,7 +196,9 @@ class _GuichetScreenState extends State<GuichetScreen> {
                       const SizedBox(height: 8),
                       if (waiting.isEmpty)
                         const Text('Aucun ticket en attente.', style: TextStyle(color: AppColors.muted)),
-                      for (final t in waiting.take(5))
+                      // Toute la file est affichée : un ticket récent ne doit jamais être masqué
+                      // derrière des tickets plus anciens.
+                      for (final t in waiting)
                         Container(
                           margin: const EdgeInsets.only(bottom: 8),
                           padding: const EdgeInsets.all(14),

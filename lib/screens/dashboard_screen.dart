@@ -60,12 +60,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
     List<Guichet> guichets,
     List<QueueTicket> tickets,
   ) {
-    // Par service : personnes en attente et attente estimée (même règle que l'application citoyen).
+    // Par service : personnes en attente et ticket en cours, lus dans les tickets réels
+    // (même source que l'écran du guichet), et attente estimée (même règle que l'application citoyen).
+    final resume = ServiceQueueSummary.parService(tickets);
     final rows = [
       for (final e in services.entries)
         (
           nom: e.value.$1,
-          enFile: (queues[e.key]?['attente'] as List?)?.length ?? 0,
+          enFile: resume[e.key]?.enAttente ?? 0,
+          enCours: resume[e.key]?.enCoursLabel,
           tempsMoyen: e.value.$2,
           ouverte: queues[e.key]?['etat'] != 'fermee',
         ),
@@ -96,8 +99,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
         for (final r in rows)
           _Line(
             title: r.nom,
-            subtitle: r.ouverte ? 'File ouverte' : 'File fermée',
-            trailing: '${r.enFile} · ~${r.enFile * r.tempsMoyen} min',
+            subtitle: '${r.ouverte ? 'File ouverte' : 'File fermée'} · En cours : ${r.enCours ?? '—'}',
+            trailing: '${r.enFile} en attente · ~${r.enFile * r.tempsMoyen} min',
             color: r.ouverte ? AppColors.ink : AppColors.muted,
           ),
         const SizedBox(height: 22),
@@ -107,17 +110,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
         for (final g in guichets)
           _Line(
             title: g.nom,
-            subtitle: g.serviceIds.map((id) => services[id]?.$1 ?? '?').join(', '),
-            trailing: switch (g.etat) {
-              GuichetEtat.occupe => 'Occupé · ${labels[g.ticketEnCoursId]?.label ?? '—'}',
-              GuichetEtat.libre => 'Libre',
-              _ => 'Fermé',
-            },
-            color: switch (g.etat) {
-              GuichetEtat.occupe => AppColors.accent,
-              GuichetEtat.libre => AppColors.primary,
-              _ => AppColors.muted,
-            },
+            subtitle: '${g.serviceIds.map((id) => services[id]?.$1 ?? '?').join(', ')}'
+                ' · ${ServiceQueueSummary.pour(resume, g.serviceIds).enAttente} en attente',
+            trailing: !g.ouvert
+                ? 'Fermé'
+                : 'En cours : ${labels[g.ticketEnCoursId]?.label ?? '—'}',
+            color: !g.ouvert
+                ? AppColors.muted
+                : (g.ticketEnCoursId != null ? AppColors.accent : AppColors.primary),
           ),
       ],
     );
