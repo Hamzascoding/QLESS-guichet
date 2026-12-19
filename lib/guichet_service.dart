@@ -119,6 +119,44 @@ class ServiceQueueSummary {
   }
 }
 
+/// Contenu de la file (`attente`, `actifs`) recalculé depuis les tickets réels.
+class FileReconstruite {
+  const FileReconstruite({required this.attente, required this.actifs, required this.maxNumero});
+
+  final List<int> attente; // numéros en attente, triés
+  final List<String> actifs; // citoyens avec un ticket en attente ou au guichet
+  final int maxNumero; // plus grand numéro du jour ou encore actif
+
+  /// [tickets] : données des tickets d'un service. [nowUtc] : maintenant, en UTC.
+  /// Numérotation remise à 1 chaque jour (UTC) : pour le maximum, seuls comptent
+  /// les tickets du jour et les tickets encore actifs.
+  static FileReconstruite depuisTickets(Iterable<Map<String, dynamic>> tickets, DateTime nowUtc) {
+    final attente = <int>[];
+    final actifs = <String>{};
+    var maxNumero = 0;
+    for (final m in tickets) {
+      final n = (m['numero'] as num?)?.toInt() ?? 0;
+      final statut = m['statut'];
+      final cree = (m['heureCreation'] as Timestamp?)?.toDate().toUtc();
+      final duJour = cree == null ||
+          (cree.year == nowUtc.year && cree.month == nowUtc.month && cree.day == nowUtc.day);
+      final actif = statut == TicketStatus.enAttente || TicketStatus.auGuichet.contains(statut);
+      if ((duJour || actif) && n > maxNumero) maxNumero = n;
+      if (statut == TicketStatus.enAttente) attente.add(n);
+      if (actif && m['utilisateur'] is String) actifs.add(m['utilisateur'] as String);
+    }
+    attente.sort();
+    return FileReconstruite(attente: attente, actifs: actifs.toList()..sort(), maxNumero: maxNumero);
+  }
+
+  /// Vrai si la file n'a pas reçu de nouveau ticket ni d'annulation entre deux lectures.
+  static bool memeFile(Map<String, dynamic>? a, Map<String, dynamic>? b) {
+    String cle(Map<String, dynamic>? m) =>
+        '${m?['dernierNumero']}|${m?['attente']}|${m?['actifs']}|${m?['jour']}';
+    return cle(a) == cle(b);
+  }
+}
+
 /// Un guichet (poste de travail) d'un établissement.
 /// Stocké dans establishments/{id}/guichets/{guichetId}.
 class Guichet {
@@ -283,50 +321,41 @@ class GuichetService {
 
   /// Reconstruit `attente` (numéros en attente) et `actifs` (citoyens avec un ticket actif)
   /// à partir des tickets réels. Corrige les anciennes données et les files de démonstration.
+  ///
+  /// Les tickets sont lus hors transaction (une requête ne peut pas y entrer). Pour ne pas
+  /// écraser un ticket pris ou annulé pendant ce temps, la file est relue dans la transaction :
+  /// si elle a changé depuis la requête, on recommence (chaque prise ou annulation modifie la file).
   Future<void> resynchroniserFile(String estId, String serviceId) async {
-    // Le filtre sur etablissementId est exigé par les règles de sécurité.
-    final snap = await _db
-        .collection('tickets')
-        .where('etablissementId', isEqualTo: estId)
-        .where('serviceId', isEqualTo: serviceId)
-        .get();
-    final docs = snap.docs;
-    final attente = <int>[];
-    final actifs = <String>{};
-    // Numérotation remise à 1 chaque jour (UTC) : pour le maximum, seuls comptent
-    // les tickets du jour et les tickets encore actifs (en attente ou au guichet).
-    final now = DateTime.now().toUtc();
-    var maxNumero = 0;
-    for (final d in docs) {
-      final m = d.data();
-      final n = (m['numero'] as num?)?.toInt() ?? 0;
-      final cree = (m['heureCreation'] as Timestamp?)?.toDate().toUtc();
-      final duJour = cree == null ||
-          (cree.year == now.year && cree.month == now.month && cree.day == now.day);
-      final actif = m['statut'] == TicketStatus.enAttente || TicketStatus.auGuichet.contains(m['statut']);
-      if ((duJour || actif) && n > maxNumero) maxNumero = n;
-      if (m['statut'] == TicketStatus.enAttente) attente.add(n);
-      if (m['statut'] == TicketStatus.enAttente || TicketStatus.auGuichet.contains(m['statut'])) {
-        final u = m['utilisateur'];
-        if (u is String) actifs.add(u);
-      }
+    for (var essai = 0; essai < 3; essai++) {
+      final avant = (await _queue(estId, serviceId).get()).data();
+      // Le filtre sur etablissementId est exigé par les règles de sécurité.
+      final snap = await _db
+          .collection('tickets')
+          .where('etablissementId', isEqualTo: estId)
+          .where('serviceId', isEqualTo: serviceId)
+          .get();
+      final now = DateTime.now().toUtc();
+      final file = FileReconstruite.depuisTickets(snap.docs.map((d) => d.data()), now);
+      final ok = await _db.runTransaction<bool>((tx) async {
+        final q = await tx.get(_queue(estId, serviceId));
+        if (!FileReconstruite.memeFile(avant, q.data())) return false;
+        final jour = now.year * 10000 + now.month * 100 + now.day;
+        final memeJour = (q.data()?['jour'] as num?)?.toInt() == jour;
+        final dernier = memeJour ? (q.data()?['dernierNumero'] as num?)?.toInt() ?? 0 : 0;
+        tx.set(
+          q.reference,
+          {
+            'attente': file.attente,
+            'actifs': file.actifs,
+            'dernierNumero': dernier > file.maxNumero ? dernier : file.maxNumero,
+          },
+          SetOptions(merge: true),
+        );
+        return true;
+      });
+      if (ok) return;
     }
-    attente.sort();
-    await _db.runTransaction((tx) async {
-      final q = await tx.get(_queue(estId, serviceId));
-      final jour = now.year * 10000 + now.month * 100 + now.day;
-      final memeJour = (q.data()?['jour'] as num?)?.toInt() == jour;
-      final dernier = memeJour ? (q.data()?['dernierNumero'] as num?)?.toInt() ?? 0 : 0;
-      tx.set(
-        q.reference,
-        {
-          'attente': attente,
-          'actifs': actifs.toList(),
-          'dernierNumero': dernier > maxNumero ? dernier : maxNumero,
-        },
-        SetOptions(merge: true),
-      );
-    });
+    throw GuichetException('La file change trop vite. Réessayez.');
   }
 
   /// Appelle le prochain ticket pour ce guichet, parmi tous ses services :
