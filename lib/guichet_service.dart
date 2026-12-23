@@ -381,10 +381,14 @@ class GuichetService {
     for (final s in g.serviceIds) {
       await resynchroniserFile(estId, s);
     }
-    await _guichet(estId, g.id).update({
-      'etat': g.ticketEnCoursId == null ? GuichetEtat.libre : GuichetEtat.occupe,
-      'agentUid': FirebaseAuth.instance.currentUser?.uid,
-      'majLe': FieldValue.serverTimestamp(),
+    // Guichet relu ici : l'expiration ci-dessus a pu libérer le ticket que [g] tenait encore.
+    await _db.runTransaction((tx) async {
+      final snap = await tx.get(_guichet(estId, g.id));
+      tx.update(snap.reference, {
+        'etat': snap.data()?['ticketEnCoursId'] == null ? GuichetEtat.libre : GuichetEtat.occupe,
+        'agentUid': FirebaseAuth.instance.currentUser?.uid,
+        'majLe': FieldValue.serverTimestamp(),
+      });
     });
   }
 
