@@ -30,7 +30,7 @@ Elle partage sa base Firebase (`qless-41f86`) avec l'application des citoyens : 
 
 - Flutter 3.47 ou plus récent (Dart 3.13) : `flutter doctor` ne doit signaler aucune erreur pour Android.
 - Android Studio (SDK Android) et un téléphone Android en débogage USB, ou un émulateur.
-- Un compte agent (voir plus bas).
+- Un compte agent : voir [Comptes de démonstration](#comptes-de-démonstration).
 
 ## Installer et lancer le frontend
 
@@ -55,6 +55,17 @@ L'APK est créé dans `build/app/outputs/flutter-apk/app-release.apk`. Pour l'in
 Le backend est Firebase (Authentication et Cloud Firestore), déjà en ligne : rien n'est à démarrer. La configuration est dans le dépôt (`lib/firebase_options.dart`, `android/app/google-services.json`).
 
 Les règles de sécurité (`firestore.rules`), le serveur de notifications push, le schéma de la base et les étapes d'installation du backend sont dans le dépôt des citoyens : [README de QLESS-citoyen](https://github.com/Hamzascoding/QLESS#readme).
+
+## Comptes de démonstration
+
+Les comptes agent ne se créent que depuis la console Firebase du projet. Ces deux comptes permettent d'essayer l'application :
+
+| Établissement | E-mail | Mot de passe |
+|---|---|---|
+| Poste Lafayette | `guichet@test.com` | `guichet` |
+| Hôpital Charles Nicolle | `guichet2@test.com` | `guichet` |
+
+Côté citoyen, il suffit de créer un compte depuis l'application QLESS-citoyen.
 
 ## Créer un compte agent
 
